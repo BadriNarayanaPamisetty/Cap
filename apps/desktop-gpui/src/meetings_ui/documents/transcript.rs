@@ -308,6 +308,11 @@ pub struct TranscriptView {
     debug_live: bool,
     /// Under a live transcript on a computer too slow for live captions.
     cue: Entity<ListeningCue>,
+    /// A screen reader is reading this window: finished live lines are
+    /// announced through `announcer`. Nothing is gathered for it otherwise.
+    a11y: bool,
+    announcer: super::announce::Announcer,
+    announce_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -604,6 +609,9 @@ impl TranscriptView {
             #[cfg(debug_assertions)]
             debug_live: false,
             cue,
+            a11y: false,
+            announcer: Default::default(),
+            announce_task: None,
             _subscriptions: subscriptions,
         }
     }
@@ -713,12 +721,38 @@ impl TranscriptView {
         self.meta.as_ref().and_then(export::self_name)
     }
 
+    /// Reads the waiting live lines once their turn comes (see `Announcer`).
+    fn schedule_announcement(&mut self, cx: &mut Context<Self>) {
+        let now = std::time::Instant::now();
+        let Some(wait) = self.announcer.due(now) else {
+            return;
+        };
+        if wait.is_zero() {
+            if self.announcer.flush(now) {
+                cx.notify();
+            }
+            return;
+        }
+        if self.announce_task.is_some() {
+            return;
+        }
+        self.announce_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |this, cx| {
+                this.announce_task = None;
+                this.schedule_announcement(cx);
+            })
+            .ok();
+        }));
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.doc_id.clone() else {
             return;
         };
         let started_at = self.started_at();
         let self_name = self.self_name();
+        let announce = self.a11y && !self.collapsed();
         let live_rows = Meetings::try_global(cx).and_then(|meetings| {
             meetings.update(cx, |m, _| {
                 if !m.is_finishing(&id) {
@@ -731,13 +765,26 @@ impl TranscriptView {
                     self_name.as_deref(),
                     &self.hidden,
                 );
-                Some(rows)
+                let finals: Option<Vec<(String, String)>> = announce.then(|| {
+                    transcript
+                        .utterances()
+                        .iter()
+                        .filter(|u| u.is_final)
+                        .map(|u| (u.id.clone(), u.text.clone()))
+                        .collect()
+                });
+                Some((rows, finals))
             })
         });
         let recording = Meetings::try_global(cx)
             .and_then(|m| m.read(cx).active().map(|a| a.doc_id == id))
             .unwrap_or(false);
-        if let Some(rows) = live_rows {
+        if let Some((rows, finals)) = live_rows {
+            if let Some(finals) = finals
+                && self.announcer.observe(&id, &rows, &finals)
+            {
+                self.schedule_announcement(cx);
+            }
             if recording != self.live {
                 self.live = recording;
                 self.list
@@ -2851,6 +2898,12 @@ impl Element for PageScroll {
 impl Render for TranscriptView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.palette.keyboard = crate::ui::keyboard_nav::active(window, cx);
+        let a11y = window.is_a11y_active();
+        if a11y != self.a11y {
+            self.a11y = a11y;
+            self.announcer.reset();
+            self.announce_task = None;
+        }
         let palette = self.palette;
         let entity = cx.entity();
         let empty = self.loaded && !self.has_transcript();
@@ -3022,6 +3075,21 @@ impl Render for TranscriptView {
             .child(body)
             .when(self.is_live() && following && !self.collapsed(), |el| {
                 el.child(self.cue.clone())
+            })
+            .when(self.a11y && self.is_live() && !self.collapsed(), |el| {
+                // Polite: read after whatever is being spoken, never over it.
+                el.child(
+                    div()
+                        .id("transcript-announce")
+                        .role(gpui::Role::Status)
+                        .aria_live(gpui::Live::Polite)
+                        .aria_label(self.announcer.text.clone())
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size(px(1.))
+                        .overflow_hidden(),
+                )
             })
             .children(self.render_player(cx))
             .children(self.render_selection_bar(cx))
