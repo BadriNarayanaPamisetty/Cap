@@ -129,7 +129,42 @@ def app_env(pkg, r, extra=None):
     return env
 
 
+class AppProc:
+    def __init__(self, pid):
+        self.pid = pid
+
+    def poll(self):
+        return None if psutil.pid_exists(self.pid) and psutil.Process(self.pid).status() != psutil.STATUS_ZOMBIE else 0
+
+    def terminate(self):
+        try:
+            psutil.Process(self.pid).terminate()
+        except psutil.Error:
+            pass
+
+
+OPEN_APP = os.environ.get("BY_OPEN_APP")
+
+
+def spawn_app(app, pkg, r, extra):
+    env = app_env(pkg, r, extra)
+    keys = [k for k in env if k.startswith(("CAP_", "RUST_LOG", "ORT_", "BY_")) or k == "HOME"]
+    exe_path = f"{app}/Contents/MacOS/cap-gpui"
+    before = set(int(x) for x in subprocess.run(["pgrep", "-f", exe_path], capture_output=True, text=True).stdout.split())
+    t0 = time.time()
+    subprocess.run(["open", "-n", "-g"] + sum([["--env", f"{k}={env[k]}"] for k in keys], []) + [app], check=True)
+    for _ in range(200):
+        now = set(int(x) for x in subprocess.run(["pgrep", "-f", exe_path], capture_output=True, text=True).stdout.split())
+        new = now - before
+        if new:
+            return AppProc(max(new)), t0
+        time.sleep(0.05)
+    raise RuntimeError("the app did not start")
+
+
 def spawn(pkg, r, extra=None):
+    if OPEN_APP:
+        return spawn_app(OPEN_APP, pkg, r, extra)
     out = open(Path(r) / "app.out", "ab")
     kw = {}
     if OS == "Windows":

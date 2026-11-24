@@ -5,7 +5,7 @@ name: Scratch BY lifecycle measurements
 
 on:
   push:
-    branches: [ci/by-measure, ci/by-measure-win, ci/by-welcome-m, ci/by-wprof, ci/by-glpanic]
+    branches: [ci/by-measure, ci/by-measure-win, ci/by-welcome-m, ci/by-wprof, ci/by-glpanic, ci/by-wlog]
 
 permissions:
   contents: read
@@ -79,6 +79,13 @@ jobs:
             A="$RUNNER_TEMP/dl/fix/by-${{ matrix.os }}-ship-fix.tgz"; D="$W/ship-fix"; mkdir -p "$D"
             if [ "$RUNNER_OS" = Windows ]; then A=$(cygpath -u "$A"); D=$(cygpath -u "$D"); fi
             tar -xzf "$A" -C "$D"; echo "ship-fix $(cat "$W/ship-fix/commit.txt")"
+          fi
+          WLOGRUN=$(grep -E "^${{ matrix.os }}-wlog " .by/build-run.txt | cut -d' ' -f2 || true)
+          if [ -n "$WLOGRUN" ]; then
+            gh run download "$WLOGRUN" -R "$GITHUB_REPOSITORY" -n "by-${{ matrix.os }}-ship-wlog" -D "$RUNNER_TEMP/dl/wlog"
+            A="$RUNNER_TEMP/dl/wlog/by-${{ matrix.os }}-ship-wlog.tgz"; D="$W/ship-wlog"; mkdir -p "$D"
+            if [ "$RUNNER_OS" = Windows ]; then A=$(cygpath -u "$A"); D=$(cygpath -u "$D"); fi
+            tar -xzf "$A" -C "$D"
           fi
           DBGRUN=$(grep -E "^${{ matrix.os }}-dbg " .by/build-run.txt | cut -d' ' -f2 || true)
           if [ -n "$DBGRUN" ]; then
@@ -170,6 +177,9 @@ jobs:
                 A="--arm pre=ship-pre:welcome --arm head=ship-head:welcome"
                 [ -d ship-fix ] && A="$A --arm fix=ship-fix:welcome"
                 $PY life.py idle --label welcome --out out $A --rounds 3 --settle 15 --secs 60 ;;
+              wlog)
+                Z=$(cat ship-wlog/build-zed.txt); mkdir -p "$Z/crates/gpui_windows/src" && cp ship-wlog/shaders/*.hlsl "$Z/crates/gpui_windows/src/" || true
+                $PY life.py idle --label welcome --out out --arm wlog=ship-wlog:welcome --rounds 1 --settle 10 --secs 40 ;;
               sprof)
                 curl -fsSL -o "$RUNNER_TEMP/samply.zip" https://github.com/mstange/samply/releases/download/samply-v0.13.1/samply-x86_64-pc-windows-msvc.zip
                 mkdir -p "$RUNNER_TEMP/samply" && unzip -q -o "$RUNNER_TEMP/samply.zip" -d "$RUNNER_TEMP/samply"
@@ -212,6 +222,7 @@ jobs:
             ${{ runner.temp }}/by/out/*.jsonl
             ${{ runner.temp }}/by/out/perf-*.txt
             ${{ runner.temp }}/by/out/sprof-*
+            ${{ runner.temp }}/by/out/runs/welcome-*/logs/*
             ${{ runner.temp }}/by/out/runs/sprof-*/logs/*
             ${{ runner.temp }}/by/out/runs/sprof-*/samply.out
             ${{ runner.temp }}/by/out/runs/gl*/app.log

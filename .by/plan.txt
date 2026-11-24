@@ -1,1 +1,1 @@
-linux-mid glpanic
+windows-mid wlog
