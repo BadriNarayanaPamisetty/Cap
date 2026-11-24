@@ -67,6 +67,9 @@ jobs:
             $M --pkg $pkg --mins 4 --pause-audiod 60:8 --name $arm-pause
             echo "::endgroup::"
           done
+          echo "::group::idle12"
+          $M --pkg hx-fix --mins 12 --no-play --name fix-idle12
+          echo "::endgroup::"
           echo "::group::tone"
           afplay tone.wav & TONE=$!
           sleep 2
