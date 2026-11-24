@@ -281,6 +281,7 @@ impl SetupWindow {
             .aria_label(perm.name())
             .aria_description(caption)
             .aria_selected(active)
+            .when(paper.keyboard && !active, crate::ui::keyboard_nav::stop)
             .flex()
             .flex_row()
             .items_center()
