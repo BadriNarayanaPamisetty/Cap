@@ -237,6 +237,9 @@ impl StartButton {
             };
             div()
                 .id((self.id, index))
+                .role(gpui::Role::MenuItem)
+                .aria_label(title.clone())
+                .aria_description(about.clone())
                 .px(px(10.))
                 .py(px(8.))
                 .rounded(px(7.))
@@ -353,6 +356,8 @@ impl Render for StartButton {
             .child(
                 div()
                     .id((self.id, 10usize))
+                    .role(gpui::Role::Button)
+                    .aria_label(main_label.clone())
                     .h_full()
                     .when(wide, |el| el.flex_1().min_w_0())
                     .pl(px(if wide { 14. } else { 15. }))
@@ -382,6 +387,9 @@ impl Render for StartButton {
             .child(
                 div()
                     .id((self.id, 11usize))
+                    .role(gpui::Role::Button)
+                    .aria_label(tr::documents::start::more())
+                    .aria_expanded(self.menu.is_some())
                     .h_full()
                     .pl(px(8.))
                     .pr(px(11.))
