@@ -17,7 +17,9 @@ use macos as platform;
 use windows as platform;
 
 #[cfg(target_os = "macos")]
-pub use macos::system_tap::{SystemAudioTap, TapChunk, TapError, TapStats, system_tap_supported};
+pub use macos::system_tap::{
+    SystemAudioTap, TapChunk, TapError, TapStats, others_playing, system_tap_supported,
+};
 #[cfg(target_os = "macos")]
 pub use macos::tcc::{
     AudioCapturePermission, audio_capture_permission, request_audio_capture_permission,
