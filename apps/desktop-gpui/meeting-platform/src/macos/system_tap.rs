@@ -76,6 +76,16 @@ fn tap_functions() -> Option<(CreateTap, DestroyTap)> {
     })
 }
 
+/// Whether a process other than this one is playing audio right now, as
+/// Core Audio tracks each process's output. `None` when it can't say.
+pub fn others_playing() -> Option<bool> {
+    let me = unsafe { libc::getpid() };
+    let processes = System::processes().ok()?;
+    Some(processes.iter().any(|process| {
+        process.pid().is_ok_and(|pid| pid != me) && process.is_running_output().unwrap_or(false)
+    }))
+}
+
 pub fn system_tap_supported() -> bool {
     tap_functions().is_some()
         && ns::ProcessInfo::current().is_os_at_least_version(ns::OsVersion {
