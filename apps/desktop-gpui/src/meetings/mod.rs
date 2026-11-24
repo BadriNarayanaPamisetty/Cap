@@ -686,6 +686,31 @@ fn system_audio_grant() -> health::AudioGrant {
     }
 }
 
+/// Another app is playing sound right now (macOS: Core Audio's per-process
+/// output state), read at most every 5 s: it walks every audio process, and
+/// the watchdog asks once a second for as long as the computer audio is quiet.
+/// Elsewhere a capture going quiet is normal, so never.
+#[cfg(target_os = "macos")]
+fn others_playing() -> bool {
+    static CHECKED: std::sync::Mutex<Option<(Instant, bool)>> = std::sync::Mutex::new(None);
+    let mut checked = CHECKED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match *checked {
+        Some((at, playing)) if at.elapsed() < Duration::from_secs(5) => playing,
+        _ => {
+            let playing = cap_meeting_platform::others_playing().unwrap_or(false);
+            *checked = Some((Instant::now(), playing));
+            playing
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn others_playing() -> bool {
+    false
+}
+
 #[cfg(not(target_os = "macos"))]
 fn system_audio_grant() -> health::AudioGrant {
     health::AudioGrant::Granted
@@ -2934,6 +2959,10 @@ impl Meetings {
             since_sound: stats.system.map(|s| since(s.sound_at_ms)),
             remote_speaking,
             gave_up: stats.tap.is_some_and(|t| t.gave_up),
+            playing_elsewhere: stats.system.is_some_and(|s| {
+                since(s.real_at_ms) >= health::NO_AUDIO_RESTART
+            }) && system_audio_grant() == health::AudioGrant::Granted
+                && others_playing(),
         };
         let verdict = recording.watchdog.check(now, view);
         if verdict.restart {
