@@ -31,7 +31,7 @@ import psutil
 OS = platform.system()  # Linux, Darwin, Windows
 HERE = Path(__file__).resolve().parent
 STUB = HERE / "stub_server.py"
-LOG_FILTER = "warn,cap_gpui=info,cap_meetings=info,by_line=info,by_origin=info,by_notes=info,by_stop=info,by_frames=info,by_welcome=info"
+LOG_FILTER = "warn,cap_gpui=info,cap_meetings=info,by_line=info,by_origin=info,by_notes=info,by_stop=info,by_frames=info,by_welcome=info,by_frame=info"
 
 
 def now_ms():
