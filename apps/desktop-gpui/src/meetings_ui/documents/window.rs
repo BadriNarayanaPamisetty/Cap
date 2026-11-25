@@ -71,6 +71,8 @@ pub struct DocumentsWindow {
     pub pane: Entity<Pane>,
     sidebar_open: bool,
     sidebar_choice: Option<bool>,
+    /// The window draws on the CPU, read on its first frame.
+    software_render: Option<bool>,
     narrow: bool,
     toast: Option<Toast>,
     toast_serial: u64,
@@ -378,6 +380,7 @@ impl DocumentsWindow {
             frame_task: None,
             opened_at,
             first_paint: false,
+            software_render: None,
             closing: false,
             _subscriptions: subscriptions,
         }
@@ -853,6 +856,12 @@ impl Render for DocumentsWindow {
         crate::keylat::frame_started();
         self.sync_theme(window, cx);
         style::set_reduce_motion(cx.reduce_motion());
+        let software = *self.software_render.get_or_insert_with(|| {
+            window
+                .gpu_specs()
+                .is_some_and(|s| crate::onboarding_window::draws_on_cpu(&s))
+        });
+        style::set_software_render(software);
         if !self.first_paint {
             self.first_paint = true;
             let opened_at = self.opened_at;

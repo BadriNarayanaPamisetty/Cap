@@ -252,8 +252,21 @@ pub fn reduce_motion() -> bool {
     REDUCE_MOTION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+static SOFTWARE_RENDER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The Library draws on the CPU (no GPU), where every frame of a doodle
+/// drawing itself on redraws its strokes in software.
+pub fn set_software_render(on: bool) {
+    SOFTWARE_RENDER.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn software_render() -> bool {
+    SOFTWARE_RENDER.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A doodle that draws itself on once and then holds still: a working window
-/// must not keep repainting to boil ink nobody is looking at.
+/// must not keep repainting to boil ink nobody is looking at. Without a GPU it
+/// is drawn still from the start.
 pub fn art(
     art: &'static Doodle,
     palette: doodle::Palette,
@@ -262,7 +275,7 @@ pub fn art(
     height: f32,
 ) -> impl IntoElement {
     let settled = Duration::from_millis(u64::from(art.settled_at()) + 120);
-    let still = reduce_motion() || shown_at.elapsed() >= settled;
+    let still = reduce_motion() || software_render() || shown_at.elapsed() >= settled;
     doodle::doodle(art, palette, shown_at, still, width, height)
 }
 
