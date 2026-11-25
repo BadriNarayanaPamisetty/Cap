@@ -5,7 +5,7 @@ name: Scratch BY lifecycle measurements
 
 on:
   push:
-    branches: [ci/by-measure, ci/by-measure-win, ci/by-welcome-m, ci/by-wprof, ci/by-glpanic, ci/by-wlog]
+    branches: [ci/by-measure, ci/by-measure-win, ci/by-welcome-m, ci/by-wprof, ci/by-glpanic, ci/by-wlog, ci/by-welcome2]
 
 permissions:
   contents: read
@@ -176,7 +176,8 @@ jobs:
               welcome)
                 A="--arm pre=ship-pre:welcome --arm head=ship-head:welcome"
                 [ -d ship-fix ] && A="$A --arm fix=ship-fix:welcome"
-                $PY life.py idle --label welcome --out out $A --rounds 3 --settle 15 --secs 60 ;;
+                $PY -m pip install --quiet pillow 2> /dev/null
+                $PY life.py idle --label welcome --out out $A --rounds 3 --settle 15 --secs 60 --shot ;;
               wlog)
                 Z=$(cat ship-wlog/build-zed.txt); mkdir -p "$Z/crates/gpui_windows/src" && cp ship-wlog/shaders/*.hlsl "$Z/crates/gpui_windows/src/" || true
                 $PY life.py idle --label welcome --out out --arm wlog=ship-wlog:welcome --rounds 1 --settle 10 --secs 40 ;;
@@ -222,6 +223,7 @@ jobs:
             ${{ runner.temp }}/by/out/*.jsonl
             ${{ runner.temp }}/by/out/perf-*.txt
             ${{ runner.temp }}/by/out/sprof-*
+            ${{ runner.temp }}/by/out/shot-*.png
             ${{ runner.temp }}/by/out/runs/welcome-*/logs/*
             ${{ runner.temp }}/by/out/runs/sprof-*/logs/*
             ${{ runner.temp }}/by/out/runs/sprof-*/samply.out

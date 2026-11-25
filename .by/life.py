@@ -476,6 +476,12 @@ def cmd_idle(a):
                         welcome="welcome" in flags)
             p, t0 = spawn(pkg, r)
             time.sleep(a.settle)
+            if a.shot:
+                try:
+                    from PIL import ImageGrab
+                    ImageGrab.grab().save(out / f"shot-{a.label}-{name}-{rnd}.png")
+                except Exception as error:
+                    print("shot failed", error, flush=True)
             energy = Energy(out / "runs" / f"idle-{name}-{rnd}" / "powermetrics.txt", a.secs)
             smp = Sampler(p.pid, 1.0); smp.start()
             time.sleep(a.secs)
@@ -864,6 +870,7 @@ def main():
     sub.choices["idle"].add_argument("--settle", type=int, default=45)
     sub.choices["idle"].add_argument("--secs", type=int, default=180)
     sub.choices["idle"].add_argument("--label", default="idle")
+    sub.choices["idle"].add_argument("--shot", action="store_true")
     sp_ = sub.choices["sprof"]
     sp_.add_argument("--arm", required=True); sp_.add_argument("--secs", type=int, default=25)
     sp_.add_argument("--samply", required=True)
