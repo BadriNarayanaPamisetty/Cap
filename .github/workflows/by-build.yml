@@ -6,7 +6,7 @@ name: Scratch BY lifecycle builds
 
 on:
   push:
-    branches: [ci/by-life, ci/by-life-fix, ci/by-life-fix2, ci/by-life-frames]
+    branches: [ci/by-life, ci/by-life-fix, ci/by-life-fix2, ci/by-life-frames, ci/by-life-frames2]
 
 permissions:
   contents: read
@@ -70,6 +70,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${{ matrix.variant }}" = ship-frames ]; then
+            export CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true
             python3 by-src/.by/by-zed-frames.py "$PWD/../zed-cap"
             git -C ../zed-cap diff --stat || true
           fi
