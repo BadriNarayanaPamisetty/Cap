@@ -29,7 +29,18 @@ jobs:
         shell: bash
         run: |
           set -e
-          if [ "$RUNNER_OS" = Windows ]; then export CC=clang-cl CXX=clang-cl; clang-cl --version | head -1; fi
+          curl -sL -A crate-fetch -o sys.crate https://crates.io/api/v1/crates/webrtc-audio-processing-sys/2.1.0/download
+          tar -xzf sys.crate
+          python3 - <<'PYX'
+          p = "webrtc-audio-processing-sys-2.1.0/build.rs"
+          s = open(p).read()
+          a = '.flag("-std=c++17")\n        .flag("-Wno-unused-parameter")'
+          assert a in s, "build.rs changed"
+          s = s.replace(a, '.std("c++17")\n        .flag_if_supported("-Wno-unused-parameter")')
+          open(p, "w").write(s)
+          PYX
+          printf '\n[patch.crates-io]\nwebrtc-audio-processing-sys = { path = "../webrtc-audio-processing-sys-2.1.0" }\n' >> bt-aecbuild/Cargo.toml
+          command -v nm || echo "no nm on PATH"
           (cd bt-hello && cargo +1.95.0 build --release)
           (cd bt-aecbuild && cargo +1.95.0 build --release 2>&1 | tail -30)
       - name: Run and size
