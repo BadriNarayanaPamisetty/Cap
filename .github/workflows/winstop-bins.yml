@@ -1,0 +1,84 @@
+name: Scratch winstop bins
+
+on:
+  push:
+    branches:
+      - "ci/winstop-*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: cap ${{ matrix.arm }}
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: head
+            sha: a7eddc4782d4442c400c6220399e7043bf7cf987
+            diag: "0"
+            test: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 5
+      - name: Select tree
+        shell: bash
+        run: |
+          cp .github/winstop/diag_edit.py "$RUNNER_TEMP/diag_edit.py"
+          git -c protocol.version=2 fetch --no-tags --depth 1 "https://github.com/${{ github.repository }}" ${{ matrix.sha }}
+          git checkout --detach ${{ matrix.sha }}
+          if [ "${{ matrix.diag }}" = "1" ]; then python "$RUNNER_TEMP/diag_edit.py" . && git diff --stat; fi
+          git status --short
+          git rev-parse HEAD
+      - uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: clippy
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-rust-release
+          save-cache: "false"
+      - name: Native dependencies
+        shell: bash
+        env:
+          RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+        run: node scripts/setup.js
+      - name: Build
+        shell: bash
+        run: |
+          start=$(date +%s)
+          cargo build --locked --release -p cap
+          echo "build seconds: $(( $(date +%s) - start ))"
+      - name: Package
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/out/${{ matrix.arm }}"
+          mkdir -p "$out"
+          cp target/release/cap.exe "$out/"
+          cp target/release/cap.pdb "$out/" || true
+          cp target/ffmpeg/bin/*.dll "$out/"
+          ls target/ffmpeg/bin
+          git rev-parse HEAD > "$out/head.sha"
+          git diff --stat > "$out/diff.txt"
+          rustc --version >> "$out/diff.txt"
+          ls -la "$out"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cap-${{ matrix.arm }}
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+      - name: Head tests
+        if: ${{ matrix.test == '1' }}
+        shell: bash
+        run: |
+          export PATH="$PWD/target/ffmpeg/bin:$PATH"
+          cargo test --locked -p cap-recording --lib studio_recording::tests::late_stop_ -- --nocapture 2>&1 | tail -60
+          test ${PIPESTATUS[0]} -eq 0
+          cargo clippy --locked -p cap-recording -p cap -- -D warnings 2>&1 | tail -80
+          test ${PIPESTATUS[0]} -eq 0
