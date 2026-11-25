@@ -1,0 +1,81 @@
+name: Scratch CD Notes a11y control
+# Temporary branch (deleted after use): builder CD's accessibility perf A/B. Base and head are built on
+# the same runner (base first, then head) and run alternately, 2 CPUs, no screen reader and with
+# Orca / Narrator. Scratch profiles and a local stub server only. Nothing ships.
+
+on:
+  push:
+    branches: [ci/cd-control*]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  # The notes window and meeting hooks the runs use only exist with debug assertions on (as in
+  # the walk); both arms get the same build settings.
+  CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
+  CD_BASE: 584fc29f3797859e843fa03d2393d50de17b9a87
+
+jobs:
+  linux:
+    runs-on: blacksmith-16vcpu-ubuntu-2404
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/install-desktop-deps
+      - run: sudo apt-get install -y -qq --no-install-recommends xvfb openbox dbus dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi pulseaudio pulseaudio-utils ffmpeg fonts-noto-core orca speech-dispatcher imagemagick > /dev/null
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-unknown-linux-gnu
+          prefix-key: v1-rust-meetings
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Build the arms in history order
+        run: |
+          set -e
+          HEAD_SHA=$(git rev-parse HEAD)
+          cp -R .cd "$RUNNER_TEMP/cd"
+          for pair in base=584fc29f3797859e843fa03d2393d50de17b9a87 live=14e6d9367a; do
+            arm=${pair%%=*}; sha=${pair#*=}
+            git checkout -q -f "$sha"
+            git clean -q -fd apps/desktop-gpui/src
+            RUST_TARGET_TRIPLE=x86_64-unknown-linux-gnu node scripts/setup.js > /dev/null
+            node scripts/sync-desktop-versions.mjs
+            ./scripts/prepare-gpui-dependency.sh
+            python3 "$RUNNER_TEMP/cd/instrument.py" "$GITHUB_WORKSPACE"
+            cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --release --bin cap-gpui 2>&1 | tail -2
+            mkdir -p "$RUNNER_TEMP/$arm"
+            cp apps/desktop-gpui/target/release/cap-gpui "$RUNNER_TEMP/$arm/cap-gpui"
+          done
+          git checkout -q -f "$HEAD_SHA"
+          rm -rf .cd && cp -R "$RUNNER_TEMP/cd" .cd
+      - name: Control, one long-lived session and one Orca for the whole day
+        run: |
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib"
+          Xvfb :99 -screen 0 1600x1000x24 > /dev/null 2>&1 &
+          sleep 2
+          T="$RUNNER_TEMP"
+          DISPLAY=:99 XDG_SESSION_TYPE=x11 dbus-run-session -- bash -c '
+            openbox > /dev/null 2>&1 &
+            /usr/libexec/at-spi-bus-launcher --launch-immediately > /dev/null 2>&1 &
+            sleep 2
+            gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled "<true>" > /dev/null 2>&1
+            CD_ONE_PASS=1 bash .cd/perfbis.sh "$0/perf" b1="$0/base/cap-gpui" b2="$0/base/cap-gpui" b3="$0/base/cap-gpui" b4="$0/base/cap-gpui" live="$0/live/cap-gpui" b5="$0/base/cap-gpui" b6="$0/base/cap-gpui"' "$T"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cd-control-linux
+          path: ${{ runner.temp }}/perf
+          retention-days: 3
+
