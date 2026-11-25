@@ -1,0 +1,75 @@
+name: Scratch winstop desktop
+
+on:
+  push:
+    branches:
+      - "ci/winstop-desktop*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: desktop ${{ matrix.arm }}
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: dbase
+            sha: 640e781a50e42be9fbb8e75d32d6246f13469cd1
+          - arm: dhead
+            sha: a7eddc4782d4442c400c6220399e7043bf7cf987
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Select tree
+        shell: bash
+        run: |
+          git -c protocol.version=2 fetch --no-tags --depth 1 "https://github.com/${{ github.repository }}" ${{ matrix.sha }}
+          git checkout --detach ${{ matrix.sha }}
+          git rev-parse HEAD
+      - name: Allow long paths
+        run: git config --global core.longpaths true
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Native dependencies
+        shell: bash
+        env:
+          RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+        run: node scripts/setup.js
+      - name: Build
+        shell: bash
+        run: |
+          start=$(date +%s)
+          bash scripts/build-gpui-binary.sh release x86_64-pc-windows-msvc
+          echo "build seconds: $(( $(date +%s) - start ))"
+      - name: Package
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/out/${{ matrix.arm }}"
+          mkdir -p "$out"
+          bin=apps/desktop-gpui/target/x86_64-pc-windows-msvc/release
+          cp "$bin/cap-gpui.exe" "$out/"
+          cp "$bin/cap_gpui.pdb" "$out/" || cp "$bin/cap-gpui.pdb" "$out/" || true
+          cp target/ffmpeg/bin/*.dll "$out/"
+          cp target/native-deps/dxc/*.dll "$out/" || true
+          cp target/native-deps/onnxruntime/lib/*.dll "$out/" || true
+          cp target/native-deps/vcruntime/*.dll "$out/" || true
+          git rev-parse HEAD > "$out/head.sha"
+          ls -la "$out"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-${{ matrix.arm }}
+          path: ${{ runner.temp }}/out
+          retention-days: 3
