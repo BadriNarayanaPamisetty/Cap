@@ -605,6 +605,28 @@ impl Voices {
             let Some(labels) = segments.get(&(e.track, e.key)) else {
                 continue;
             };
+            if e.track == Track::Mic
+                && let Some(path) = std::env::var_os("CAP_BT_DBG")
+                && let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(path)
+            {
+                use std::io::Write;
+                let spans: Vec<String> = labels
+                    .spans
+                    .iter()
+                    .filter(|s| s.end_ms > e.start_ms && s.start_ms < e.end_ms)
+                    .map(|s| format!("{}-{}:{}:{}", s.start_ms, s.end_ms, if s.echo { "E" } else { "D" }, s.speaker.0))
+                    .collect();
+                let _ = writeln!(
+                    out,
+                    "BTLINE {} key={} {}-{} only_echo={} spans={}",
+                    e.id,
+                    e.key,
+                    e.start_ms,
+                    e.end_ms,
+                    only_echo(labels, e.start_ms, e.end_ms),
+                    spans.join(",")
+                );
+            }
             if e.track == Track::Mic && only_echo(labels, e.start_ms, e.end_ms) {
                 self.echoes.push(e.id.clone());
                 continue;

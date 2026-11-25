@@ -1529,6 +1529,7 @@ impl MeetingDiarizer {
                 *s = None;
             }
         }
+        self.bt_log_leaks(&scores);
         let mut leaked: Vec<bool> = scores
             .iter()
             .map(|s| *s >= Some(self.config.leak))
@@ -1835,6 +1836,45 @@ impl MeetingDiarizer {
         );
         for (&o, &i) in owner.iter().zip(&members) {
             assignment[i] = Some(FinalLabel::Speaker(base + o).into());
+        }
+    }
+
+    /// Scratch only (never landed): every microphone piece's leak score with how
+    /// close it is to the user and to the call voice overlapping it.
+    fn bt_log_leaks(&self, scores: &[Option<f32>]) {
+        let Some(path) = std::env::var_os("CAP_BT_DBG") else {
+            return;
+        };
+        let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(path) else {
+            return;
+        };
+        use std::io::Write;
+        let user = self.user.and_then(|u| self.clusters.iter().find(|c| c.id == u));
+        let _ = writeln!(out, "BTLEAKUSER user={:?} found={} assign={}", self.user.map(|u| u.0), user.is_some(), self.config.assign);
+        for (piece, score) in self.pieces.iter().zip(scores) {
+            if piece.track != Track::Mic {
+                continue;
+            }
+            let (own, call) = match piece.embedding.as_deref() {
+                Some(e) => (
+                    user.map(|u| u.centroid.similarity(e)),
+                    self.best_overlapping(Track::System, e, piece.start_ms, piece.end_ms),
+                ),
+                None => (None, None),
+            };
+            let _ = writeln!(
+                out,
+                "BTLEAK {} {} score={} emb={} own={} call={} call_id={} live_echo={} speaker={:?}",
+                piece.start_ms,
+                piece.end_ms,
+                score.map_or(-9.0, |v| v),
+                piece.embedding.is_some(),
+                own.map_or(-9.0, |v| v),
+                call.map_or(-9.0, |c| c.1),
+                call.map_or(-1, |c| c.0.0 as i64),
+                piece.echo,
+                piece.speaker.map(|s| s.0)
+            );
         }
     }
 

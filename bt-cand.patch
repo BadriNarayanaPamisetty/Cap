@@ -1,0 +1,379 @@
+--- a/apps/desktop-gpui/diarize/src/diarizer.rs
++++ b/apps/desktop-gpui/diarize/src/diarizer.rs
+@@ -23,6 +23,16 @@
+ /// (the user's voice returned by the far end), which the reverse check
+ /// below catches.
+ const LEAK_LAG_FRAMES: (i64, i64) = (-5, 20);
++/// The far end sends the user's voice back this long after the microphone
++/// heard it (the network both ways, jitter buffers and the far end's own
++/// audio path; a slow link can take seconds).
++const RETURN_LAG_FRAMES: (i64, i64) = (6, 150);
++/// Share of a call voice's speech that must follow the microphone for the
++/// whole voice to be the user sent back.
++const RETURN_VOICE_SHARE: f64 = 0.5;
++/// A call voice this close to the user is the user sent back however their
++/// loudness lines up (a far end that pads or reshapes its audio).
++const RETURN_VOICE_SIM: f32 = 0.8;
+ /// A copy is the quieter of the two against its own track's speech: a
+ /// microphone stretch this much louder (dB, relative to the microphone's
+ /// usual level) than the call is (relative to the call's) is the original.
+@@ -899,11 +909,17 @@
+         let call_heard_in_the_room = || {
+             track == Track::System && self.heard_leak(start_ms, end_ms) >= Some(self.config.leak)
+         };
++        // The call only holds the user where the far end sends them back,
++        // a beat after the microphone: music or noise on the call can make
++        // anyone on it sound a little like the user.
++        let call_returns_user = || {
++            track == Track::System && self.returns_user(start_ms, end_ms) >= Some(self.config.leak)
++        };
+         if let Some((id, sim)) = other
+             && sim >= self.config.assign
+             && own.is_none_or(|(_, own)| sim > own)
+             && !call_heard_in_the_room()
+-            && (track == Track::System || mic_hears_call())
++            && (mic_hears_call() || call_returns_user())
+         {
+             return Decision::Echo(id);
+         }
+@@ -1398,6 +1414,48 @@
+             .filter_map(at_lag)
+             .max_by(f32::total_cmp);
+         (leads.is_none_or(|leads| follows >= leads)).then_some(follows)
++    }
++
++    /// How closely a call stretch's loudness follows the microphone's a beat
++    /// earlier (best correlation over the far end's delay): the user's voice
++    /// sent back by the call. The microphone must be speaking through most of
++    /// it, and the call must follow the microphone better than the
++    /// microphone follows the call (the speakers playing the call).
++    fn returns_user(&self, start_ms: u64, end_ms: u64) -> Option<f32> {
++        let (from, to) = (start_ms.div_ceil(LEVEL_MS), end_ms / LEVEL_MS);
++        if to < from + LEAK_MIN_FRAMES {
++            return None;
++        }
++        let call: Vec<f32> = self
++            .levels(Track::System, from, to)
++            .into_iter()
++            .collect::<Option<Vec<f32>>>()?;
++        let (lo, hi) = (
++            from.saturating_sub(RETURN_LAG_FRAMES.1 as u64),
++            to + LEAK_LAG_FRAMES.1 as u64,
++        );
++        let mic = self.levels(Track::Mic, lo, hi);
++        let floor = mic.iter().flatten().copied().fold(f32::MAX, f32::min);
++        let at = (from - lo) as i64;
++        let at_shift = |shift: i64| {
++            let begin = at + shift;
++            if begin < 0 || begin as usize + call.len() > mic.len() {
++                return None;
++            }
++            let heard = &mic[begin as usize..begin as usize + call.len()];
++            if (heard.iter().flatten().count() as f64) < call.len() as f64 * LEAK_MIN_COVER {
++                return None;
++            }
++            let heard: Vec<f32> = heard.iter().map(|v| v.unwrap_or(floor)).collect();
++            correlation(&call, &heard)
++        };
++        let (early, late) = RETURN_LAG_FRAMES;
++        let returns = (-late..=-early)
++            .filter_map(at_shift)
++            .max_by(f32::total_cmp)?;
++        let (early, late) = LEAK_LAG_FRAMES;
++        let leaks = (early..=late).filter_map(at_shift).max_by(f32::total_cmp);
++        leaks.is_none_or(|leaks| returns > leaks).then_some(returns)
+     }
+ 
+     /// How closely the microphone follows a call stretch over the longest
+@@ -1530,6 +1588,7 @@
+             }
+         }
+         self.bt_log_leaks(&scores);
++        self.keep_the_user_over_the_call(&mut scores);
+         let mut leaked: Vec<bool> = scores
+             .iter()
+             .map(|s| *s >= Some(self.config.leak))
+@@ -1836,6 +1895,37 @@
+         );
+         for (&o, &i) in owner.iter().zip(&members) {
+             assignment[i] = Some(FinalLabel::Speaker(base + o).into());
++        }
++    }
++
++    /// A microphone stretch that rises and falls with the call but sounds
++    /// like the user more than like anyone the call has then is the user
++    /// talking over the call (music on it makes the microphone follow its
++    /// loudness), never the call heard in the room. Where the call holds only
++    /// the user sent back, the stretch keeps its score: that is the room
++    /// playing them back.
++    fn keep_the_user_over_the_call(&self, scores: &mut [Option<f32>]) {
++        let Some(user) = self
++            .user
++            .and_then(|u| self.clusters.iter().find(|c| c.id == u))
++        else {
++            return;
++        };
++        for (piece, score) in self.pieces.iter().zip(scores.iter_mut()) {
++            if piece.track != Track::Mic || *score < Some(self.config.leak) {
++                continue;
++            }
++            let Some(e) = piece.embedding.as_deref() else {
++                continue;
++            };
++            let own = user.centroid.similarity(e);
++            if own >= self.config.assign
++                && self
++                    .best_overlapping(Track::System, e, piece.start_ms, piece.end_ms)
++                    .is_some_and(|(_, call)| own > call)
++            {
++                *score = None;
++            }
+         }
+     }
+ 
+@@ -2004,6 +2094,19 @@
+         let covered = |f: usize, g: usize| match (finals[f].track, finals[g].track) {
+             (Track::Mic, Track::System) => covered_by(f, &call),
+             _ => covered_by(f, &spans[g]),
++        };
++        // A call voice is the user sent back only where it follows the
++        // microphone a beat later, through most of its speech.
++        let returned = |f: usize| {
++            let ms: u64 = self
++                .pieces
++                .iter()
++                .zip(assignment.iter())
++                .filter(|(_, a)| matches!(a.map(FinalLabel::from), Some(FinalLabel::Speaker(g)) if g == f))
++                .filter(|(p, _)| self.returns_user(p.start_ms, p.end_ms) >= Some(self.config.leak))
++                .map(|(p, _)| p.ms())
++                .sum();
++            ms as f64 >= speech[f] as f64 * RETURN_VOICE_SHARE
+         };
+         let user = self.final_user(finals, assignment);
+         let mut echo_of: Vec<Option<usize>> = vec![None; finals.len()];
+@@ -2027,6 +2130,9 @@
+                 .map(|g| (g, sim(g)))
+                 .filter(|&(g, sim)| sim >= self.config.merge && covered(f, g) >= ECHO_COVERAGE)
+                 .max_by(|a, b| a.1.total_cmp(&b.1))
++                .filter(|&(_, sim)| {
++                    finals[f].track == Track::Mic || sim >= RETURN_VOICE_SIM || returned(f)
++                })
+                 .map(|(g, _)| FinalLabel::Echo(g).into());
+             if echo_of[f].is_none()
+                 && finals[f].track == Track::Mic
+@@ -2121,6 +2227,8 @@
+             if let Some((f, sim)) = best
+                 && sim >= self.config.assign
+                 && sim > own
++                && (piece.track == Track::Mic
++                    || self.returns_user(piece.start_ms, piece.end_ms) >= Some(self.config.leak))
+             {
+                 assignment[i] = Some(FinalLabel::Echo(f).into());
+             } else if piece.echo {
+--- a/apps/desktop-gpui/diarize/src/diarizer/tests.rs
++++ b/apps/desktop-gpui/diarize/src/diarizer/tests.rs
+@@ -280,9 +280,20 @@
+ #[test]
+ fn the_user_echoed_on_the_system_track_is_not_a_new_person() {
+     let mut d = diarizer(speakers(4));
+-    let user = only(&push(&mut d, Track::Mic, 0, &[(1, 4_000)]));
++    let user = only(&push_samples(
++        &mut d,
++        Track::Mic,
++        0,
++        &spoken(1, 0, 4_000, 3, 0, 1.0),
++    ));
+     assert_eq!(d.user(), Some(user));
+-    let echo = push(&mut d, Track::System, 100, &[(1, 3_800)]);
++    // The far end sends the user back 160 ms later.
++    let echo = push_samples(
++        &mut d,
++        Track::System,
++        160,
++        &spoken(1, 160, 3_800, 3, 8, 0.5),
++    );
+     let remote = only(&push(&mut d, Track::System, 5_000, &[(2, 3_000)]));
+     assert_eq!(echo.spans.len(), 1);
+     assert_eq!(echo.spans[0].speaker, user);
+@@ -295,12 +306,114 @@
+             .count(),
+         1
+     );
+-    let final_echo = pass.segments.iter().find(|s| s.key == 100).unwrap();
++    let final_echo = pass.segments.iter().find(|s| s.key == 160).unwrap();
+     assert!(final_echo.spans.iter().all(|s| s.echo && s.speaker == user));
+     assert!(pass.speakers.iter().any(|s| s.id == remote));
+ }
+ 
+ #[test]
++fn the_user_talking_over_music_on_the_call_is_never_the_call_in_the_room() {
++    let mut d = diarizer(speakers(4));
++    let user = only(&push_samples(
++        &mut d,
++        Track::Mic,
++        0,
++        &spoken(1, 0, 6_000, 3, 0, 1.0),
++    ));
++    let remote = only(&push(&mut d, Track::System, 7_000, &[(2, 3_000)]));
++    // Music on the call; the laptop microphone hears it and the user talks
++    // over it, so the microphone rises and falls with the call.
++    push_samples(
++        &mut d,
++        Track::System,
++        11_000,
++        &spoken(3, 11_000, 5_000, 9, 0, 1.0),
++    );
++    push_samples(
++        &mut d,
++        Track::Mic,
++        11_000,
++        &spoken(1, 11_000, 5_000, 9, 2, 1.0),
++    );
++    let pass = d.finish();
++    let mine = pass
++        .segments
++        .iter()
++        .find(|s| s.track == Track::Mic && s.key == 11_000)
++        .unwrap();
++    assert!(
++        mine.spans.iter().all(|s| !s.echo && s.speaker == user),
++        "{mine:?}"
++    );
++    assert!(pass.speakers.iter().any(|s| s.id == remote));
++}
++
++#[test]
++fn the_user_sent_back_without_their_rhythm_still_folds_into_them_at_the_end() {
++    // A far end that reshapes its audio: the call holds the user's voice but
++    // its loudness no longer lines up with the microphone's.
++    let mut d = diarizer(speakers(4));
++    let mut users = Vec::new();
++    for i in 0..3u64 {
++        let t = i * 6_000;
++        users.push(only(&push_samples(
++            &mut d,
++            Track::Mic,
++            t,
++            &spoken(1, t, 4_000, 30 + i, 0, 1.0),
++        )));
++        push(&mut d, Track::System, t + 300, &[(1, 3_800)]);
++    }
++    let user = users[0];
++    let pass = d.finish();
++    for seg in pass.segments.iter().filter(|s| s.track == Track::System) {
++        assert!(
++            seg.spans.iter().all(|s| s.echo && s.speaker == user),
++            "{seg:?}"
++        );
++    }
++    for seg in pass.segments.iter().filter(|s| s.track == Track::Mic) {
++        assert!(
++            seg.spans.iter().all(|s| !s.echo && s.speaker == user),
++            "{seg:?}"
++        );
++    }
++}
++
++#[test]
++fn the_user_sent_back_two_seconds_late_is_still_their_echo() {
++    let mut d = diarizer(speakers(4));
++    let user = only(&push_samples(
++        &mut d,
++        Track::Mic,
++        0,
++        &spoken(1, 0, 6_000, 3, 0, 1.0),
++    ));
++    // A slow link: the far end sends the user back two seconds later.
++    let echo = push_samples(
++        &mut d,
++        Track::System,
++        2_000,
++        &spoken(1, 2_000, 5_800, 3, 100, 0.5),
++    );
++    assert!(
++        echo.spans.iter().all(|s| s.echo && s.speaker == user),
++        "{echo:?}"
++    );
++    let pass = d.finish();
++    let final_echo = pass.segments.iter().find(|s| s.key == 2_000).unwrap();
++    assert!(
++        final_echo.spans.iter().all(|s| s.echo && s.speaker == user),
++        "{final_echo:?}"
++    );
++    assert!(
++        pass.speakers.iter().all(|s| s.track != Track::System),
++        "no new person on the call: {:?}",
++        pass.speakers
++    );
++}
++
++#[test]
+ fn a_remote_voice_leaking_into_the_microphone_is_marked_as_echo() {
+     let mut d = diarizer(speakers(4));
+     let user = only(&push(&mut d, Track::Mic, 0, &[(1, 4_000)]));
+@@ -569,9 +682,15 @@
+     let mut ghost = None;
+     for i in 0..6u64 {
+         let t = 10_000 + i * 8_000;
+-        let echo = push(&mut d, Track::System, t + 150, &[(1, 3_000)]);
++        // The far end sends the user back 160 ms later; its copy closes first.
++        let echo = push_samples(
++            &mut d,
++            Track::System,
++            t + 160,
++            &spoken(1, t + 160, 3_000, 20 + i, 8, 0.5),
++        );
+         ghost.get_or_insert(echo.spans[0].speaker);
+-        push(&mut d, Track::Mic, t, &[(1, 3_200)]);
++        push_samples(&mut d, Track::Mic, t, &spoken(1, t, 3_200, 20 + i, 0, 1.0));
+         push(&mut d, Track::System, t + 4_000, &[(2, 3_000)]);
+     }
+     assert!(ghost.is_some());
+@@ -587,7 +706,7 @@
+     for seg in pass
+         .segments
+         .iter()
+-        .filter(|s| s.track == Track::System && s.key % 8_000 == 2_150)
++        .filter(|s| s.track == Track::System && s.key % 8_000 == 2_160)
+     {
+         assert!(
+             seg.spans.iter().all(|s| s.echo && s.speaker == user),
+@@ -1654,4 +1773,38 @@
+     let c = only(&c);
+     assert_ne!(c, a);
+     assert!(!b_voices.contains(&c), "C taken for B: {:?}", d.speakers());
++}
++
++#[test]
++fn a_remote_who_sounds_like_the_user_talking_over_them_is_never_their_echo() {
++    // Music on the call, or a voice much like the user's: the call sounds
++    // like the user while they talk at the same time. The call does not
++    // rise and fall with the microphone a beat later, so it is someone else.
++    let mut table = speakers(4);
++    table.push(near(1, 2, 0.75));
++    let mut d = diarizer(table);
++    let user = only(&push_samples(
++        &mut d,
++        Track::Mic,
++        0,
++        &spoken(1, 0, 6_000, 3, 0, 1.0),
++    ));
++    for i in 0..3u64 {
++        let t = 8_000 + i * 6_000;
++        push_samples(&mut d, Track::Mic, t, &spoken(1, t, 5_000, 40 + i, 0, 1.0));
++        let call = push_samples(
++            &mut d,
++            Track::System,
++            t,
++            &spoken(4, t, 5_000, 20 + i, 0, 1.0),
++        );
++        assert!(
++            call.spans.iter().all(|s| !s.echo && s.speaker != user),
++            "{call:?}"
++        );
++    }
++    let pass = d.finish();
++    for seg in pass.segments.iter().filter(|s| s.track == Track::System) {
++        assert!(seg.spans.iter().all(|s| !s.echo), "{seg:?}");
++    }
+ }
