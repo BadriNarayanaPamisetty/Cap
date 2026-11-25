@@ -1,0 +1,12 @@
+[package]
+name = "bt-hello"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1

@@ -1,0 +1,41 @@
+name: BT AEC3 build check
+# Scratch only (never landed): does webrtc-audio-processing (bundled AEC3) build and run on all 3 OS, and how big is it.
+on:
+  push:
+    branches: [ci/bt-aecbuild]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Build tools
+        shell: bash
+        run: |
+          pip install meson ninja
+          if [ "$RUNNER_OS" = macOS ]; then brew install pkg-config || true; fi
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get install -y -qq pkg-config clang > /dev/null; fi
+          meson --version; ninja --version
+      - name: Build both
+        shell: bash
+        run: |
+          set -e
+          (cd bt-hello && cargo +1.95.0 build --release)
+          (cd bt-aecbuild && cargo +1.95.0 build --release 2>&1 | tail -30)
+      - name: Run and size
+        shell: bash
+        run: |
+          ext=""; [ "$RUNNER_OS" = Windows ] && ext=".exe"
+          h=bt-hello/target/release/bt-hello$ext; a=bt-aecbuild/target/release/bt-aecbuild$ext
+          ./$a
+          hs=$(wc -c < $h); as=$(wc -c < $a)
+          echo "SIZE $RUNNER_OS hello=$hs aec=$as delta=$((as - hs))"
