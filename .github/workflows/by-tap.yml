@@ -62,7 +62,8 @@ jobs:
           M="python3 life.py meeting --out out --fix fx --models models --engine cloud --linger 5 --rust-log $RL"
           # A quiet tone in another process, recorded by an independent tap witness, across a plain
           # meeting (start + stop, no restart: base) and across a forced restart (fix, TAP_DEAD=30).
-          for k in 1 2; do
+          mkdir -p out
+          for k in 1 2 3; do
             for arm in base fix; do
               pkg=hx-head; extra=""; [ $arm = fix ] && pkg=hx-fix && extra="--env CAP_GPUI_MEETING_TAP_DEAD=30"
               afplay tone.wav & TONE=$!
