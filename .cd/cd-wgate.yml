@@ -1,0 +1,126 @@
+name: Scratch CD a11y GPUI gate Windows
+# Temporary branch (deleted after use): builder CD's accessibility perf A/B. Base and head are built on
+# the same runner (base first, then head) and run alternately, 2 CPUs, no screen reader and with
+# Orca / Narrator. Scratch profiles and a local stub server only. Nothing ships.
+
+on:
+  push:
+    branches: [ci/cd-wgate*]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  # The notes window and meeting hooks the runs use only exist with debug assertions on (as in
+  # the walk); both arms get the same build settings.
+  CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
+  CD_BASE: 584fc29f3797859e843fa03d2393d50de17b9a87
+  CD_HEAD: 479f473fb3
+
+jobs:
+  build-win:
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-rust-meetings
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Build base then head
+        shell: bash
+        run: |
+          set -e
+          HEAD_SHA=$(git rev-parse HEAD)
+          stage="$RUNNER_TEMP/stage"
+          mkdir -p "$stage/gpui-windows-shaders"
+          cp -R .cd "$RUNNER_TEMP/cd"
+          for arm in base head; do
+            if [ $arm = base ]; then git checkout -q -f "$CD_BASE"; else git checkout -q -f "$CD_HEAD"; fi
+            git clean -q -fd apps/desktop-gpui/src
+            RUST_TARGET_TRIPLE=x86_64-pc-windows-msvc node scripts/setup.js > /dev/null
+            node scripts/sync-desktop-versions.mjs
+            ./scripts/prepare-gpui-dependency.sh
+            python "$RUNNER_TEMP/cd/instrument.py" "$GITHUB_WORKSPACE"
+            cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --release --bin cap-gpui 2>&1 | tail -2
+            cp apps/desktop-gpui/target/release/cap-gpui.exe "$stage/cap-gpui-$arm.exe"
+          done
+          cp ../zed-cap/crates/gpui_windows/src/*.hlsl "$stage/gpui-windows-shaders/"
+          printf '%s' "$GITHUB_WORKSPACE" > "$stage/build-workspace.txt"
+          printf '%s' "$(cd ../zed-cap && pwd -W)" > "$stage/build-zed.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cd-perf-win-app
+          path: ${{ runner.temp }}/stage
+          retention-days: 1
+
+  run-win:
+    needs: build-win
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [a, c e]
+    runs-on: windows-2022
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: CapSoftware/cap-performance-fixtures
+          path: performance-fixtures
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: cd-perf-win-app
+          path: ${{ runner.temp }}/app
+      - shell: pwsh
+        run: |
+          $app = "$env:RUNNER_TEMP\app"
+          $workspace = (Get-Content "$app\build-workspace.txt" -Raw).Trim()
+          if ($workspace -ne $env:GITHUB_WORKSPACE) {
+            New-Item -ItemType Directory -Force (Split-Path $workspace) | Out-Null
+            cmd /c mklink /J "$workspace" "$env:GITHUB_WORKSPACE"
+            if ($LASTEXITCODE -ne 0) { throw "mklink failed" }
+          }
+          $shaders = Join-Path (Get-Content "$app\build-zed.txt" -Raw).Trim() "crates\gpui_windows\src"
+          New-Item -ItemType Directory -Force $shaders | Out-Null
+          Copy-Item "$app\gpui-windows-shaders\*.hlsl" $shaders
+      - shell: bash
+        run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+      - shell: pwsh
+        run: scripts/ci/meetings/setup_audio.ps1
+      - shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress | Out-Null
+            $choco = if ($env:ChocolateyInstall) { $env:ChocolateyInstall } else { 'C:\ProgramData\chocolatey' }
+            Add-Content $env:GITHUB_PATH "$choco\bin"
+          }
+      - name: Gate part ${{ matrix.part }}
+        shell: bash
+        run: |
+          cp target/release/*.dll "$RUNNER_TEMP/app/"
+          CD_PHASES="${{ matrix.part }}" bash .cd/wingate.sh "$RUNNER_TEMP/out" "$RUNNER_TEMP/app/cap-gpui-base.exe" "$RUNNER_TEMP/app/cap-gpui-head.exe" "$GITHUB_WORKSPACE/performance-fixtures/reference-recording.cap"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cd-wgate-windows-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/out
+          retention-days: 3
