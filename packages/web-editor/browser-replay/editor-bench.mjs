@@ -123,6 +123,7 @@ if (flag("make-fixtures")) {
 		"64k",
 		join(fixtures, "mic.webm"),
 	);
+	if (flag("fixtures-only")) process.exit(0);
 }
 
 const types = {
@@ -141,6 +142,7 @@ const types = {
 };
 
 const format = browserName === "firefox" ? "webm" : "mp4";
+const exportDir = option("export-dir", null);
 const videoId = "fixture";
 
 const mediaReads = [];
@@ -350,6 +352,11 @@ const launchers = {
 				"--ignore-gpu-blocklist",
 			],
 		}),
+	// Stock browsers as a user runs them: no GPU or WebGPU flags.
+	"chrome-stock": () =>
+		chromium.launch({ channel: "chrome", headless: !flag("headed") }),
+	"msedge-stock": () =>
+		chromium.launch({ channel: "msedge", headless: !flag("headed") }),
 	webkit: () => webkit.launch(),
 	firefox: () => firefox.launch(),
 };
@@ -408,12 +415,27 @@ for (let run = -warmup; run < runs; run++) {
 			(host.painted ?? Number.POSITIVE_INFINITY) + (navStart - started),
 	);
 	const gpu = await frame.evaluate(async () => {
-		if (!("gpu" in navigator)) return "no navigator.gpu";
+		const gl = document.createElement("canvas").getContext("webgl2");
+		const debug = gl?.getExtension("WEBGL_debug_renderer_info");
+		const webgl = gl
+			? gl.getParameter(debug ? debug.UNMASKED_RENDERER_WEBGL : gl.RENDERER)
+			: "no webgl2";
+		if (!("gpu" in navigator)) return { webgpu: "no navigator.gpu", webgl };
 		try {
 			const adapter = await navigator.gpu.requestAdapter();
-			return adapter ? "webgpu" : "no adapter";
-		} catch {
-			return "webgpu error";
+			return {
+				webgpu: adapter ? "webgpu" : "no adapter",
+				adapter: adapter?.info
+					? {
+							vendor: adapter.info.vendor,
+							architecture: adapter.info.architecture,
+							description: adapter.info.description,
+						}
+					: null,
+				webgl,
+			};
+		} catch (error) {
+			return { webgpu: `webgpu error ${error}`, webgl };
 		}
 	});
 
@@ -469,6 +491,42 @@ for (let run = -warmup; run < runs; run++) {
 				};
 		}
 	}
+	let exported = null;
+	if (exportDir && run === 0 && paintedAt !== null) {
+		const lines = [];
+		const onConsole = (message) => {
+			const text = message.text();
+			if (/export|encoder|webcodecs|h\.264/i.test(text)) lines.push(text);
+		};
+		page.on("console", onConsole);
+		const exportStarted = Date.now();
+		try {
+			await frame
+				.getByRole("button", { name: "Download", exact: true })
+				.first()
+				.click();
+			const download = page.waitForEvent("download", { timeout: 600_000 });
+			await frame
+				.getByRole("button", { name: "Export to File" })
+				.click({ timeout: 60_000 });
+			const file = await download;
+			mkdirSync(exportDir, { recursive: true });
+			const target = join(exportDir, `export-${browserName}.mp4`);
+			await file.saveAs(target);
+			const statsLine = lines.find((line) => line.startsWith("Cap local export"));
+			exported = {
+				ms: Date.now() - exportStarted,
+				file: target,
+				bytes: statSync(target).size,
+				stats: statsLine ? JSON.parse(statsLine.slice("Cap local export".length).trim()) : null,
+				lines: lines.slice(0, 40),
+			};
+		} catch (error) {
+			exported = { error: String(error), lines: lines.slice(0, 40) };
+		} finally {
+			page.off("console", onConsole);
+		}
+	}
 	const editorRequests = beforePaint.filter((r) => r.url.includes("/editor/"));
 	if (run >= 0)
 		results.push({
@@ -499,6 +557,7 @@ for (let run = -warmup; run < runs; run++) {
 			mediaReads: flag("log-media") ? mediaReads.splice(0) : undefined,
 			gpu,
 			scrub,
+			exported,
 		});
 	await context.close();
 }
