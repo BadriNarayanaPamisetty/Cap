@@ -266,10 +266,18 @@ async function frameFor(
 			return copied;
 		}
 	}
+	// The copy below is of the visible rect, so it can only stand in for a
+	// frame whose visible rect is the whole coded size (as in the preview's
+	// pool): 640x360 H.264 decodes to 640x368.
 	if (
 		!cursor.retagBt601 ||
 		frame.colorSpace.matrix === "bt470bg" ||
-		(frame.format !== "I420" && frame.format !== "NV12")
+		(frame.format !== "I420" && frame.format !== "NV12") ||
+		sample.rotation !== 0 ||
+		sample.visibleRect.left !== 0 ||
+		sample.visibleRect.top !== 0 ||
+		sample.visibleRect.width !== sample.codedWidth ||
+		sample.visibleRect.height !== sample.codedHeight
 	) {
 		return frame;
 	}

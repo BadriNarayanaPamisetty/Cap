@@ -19,6 +19,8 @@ jobs:
         run: command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
       - name: Bench fixtures
         run: node packages/web-editor/browser-replay/editor-bench.mjs --make-fixtures --fixtures-only --fixtures bench-fixtures --dist apps/web/public/editor
+      - name: Typecheck editor
+        run: bun run --cwd packages/web-editor typecheck
       - name: Build editor
         run: bun run --cwd packages/web-editor build
       - name: Build compositor replay
