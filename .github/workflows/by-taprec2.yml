@@ -1,0 +1,41 @@
+name: Scratch BY tap tools
+# Builds BY's scratch tap examples (tap-record witness, others-bench) and times others_playing() on the
+# runner, idle and while another process plays. Nothing here ships.
+on:
+  push:
+    branches: [ci/by-taprec2]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - name: Build
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/mp"; cp -R apps/desktop-gpui/meeting-platform "$D"
+          cp .by/tap-record.rs .by/others-bench.rs "$D/examples/"
+          printf '\n[workspace]\n' >> "$D/Cargo.toml"
+          cargo build --release --example tap-record --example others-bench --manifest-path "$D/Cargo.toml"
+          mkdir -p "$RUNNER_TEMP/out"
+          for e in tap-record others-bench; do cp "$D/target/release/examples/$e" "$RUNNER_TEMP/out/"; codesign --force -s - "$RUNNER_TEMP/out/$e"; done
+      - name: Time others_playing
+        run: |
+          cd "$RUNNER_TEMP/out"
+          ./others-bench 200 | tee bench.txt
+          command -v ffmpeg > /dev/null || brew install ffmpeg > /dev/null 2>&1
+          ffmpeg -v error -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=30" -af volume=-24dB tone.wav
+          afplay tone.wav &
+          PLAYER=$!
+          ./others-bench 1 > /dev/null
+          ./others-bench 200 | sed 's/^/while playing: /' | tee -a bench.txt
+          kill $PLAYER || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tap-tools
+          path: ${{ runner.temp }}/out/
+          retention-days: 3
