@@ -1,0 +1,88 @@
+name: Probe Windows CI leg
+
+on:
+  push:
+    branches:
+      - "probe/web-editor-windows-*"
+
+permissions:
+  contents: read
+
+jobs:
+  compositor-replay:
+    name: Compositor replay (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The runner's own Chrome and Edge. Windows runners have no GPU, so
+          # both draw with WebGL2 on SwiftShader and have no WebGPU adapter.
+          - name: windows-chrome
+            browser: chromium
+            channel: chrome
+            runner: windows-latest
+            headed: "0"
+            launcher: bun
+          - name: windows-edge
+            browser: chromium
+            channel: msedge
+            runner: windows-latest
+            headed: "0"
+            launcher: bun
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      CAP_REPLAY_HEADED: ${{ matrix.headed }}
+      CAP_REPLAY_CHANNEL: ${{ matrix.channel }}
+      REPLAY: ${{ matrix.launcher }} packages/web-editor/browser-replay/replay.cjs ${{ matrix.browser }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-js
+
+      - name: Install browser
+        if: matrix.channel == ''
+        run: bunx playwright install ${{ runner.os == 'Linux' && '--with-deps' || '' }} ${{ matrix.browser }}
+
+      - name: Build compositor replay
+        run: bunx vite build --config packages/web-editor/browser-replay/vite.config.ts
+
+      - name: Replay separate screen and camera clips (auto backend, then WebGL2)
+        if: matrix.name != 'chromium-webgpu'
+        run: $REPLAY
+
+      - name: Check screen and camera frame parity at 8x on indexed clips
+        if: matrix.name != 'chromium-webgpu'
+        run: $REPLAY
+        env:
+          CAP_REPLAY_INDEXED: "1"
+
+      - name: HTML video fallback on a slow decoder
+        if: matrix.name != 'chromium-webgpu'
+        run: $REPLAY
+        env:
+          CAP_REPLAY_FORCE_HTML: "1"
+          CAP_REPLAY_SLOW_HTML: "1"
+
+      - name: Require WebGPU
+        if: matrix.name == 'chromium-webgpu'
+        run: $REPLAY
+        env:
+          CAP_REPLAY_REQUIRE_WEBGPU: "1"
+
+      - name: Require WebGPU with 8x frame parity on indexed clips
+        if: matrix.name == 'chromium-webgpu'
+        run: $REPLAY
+        env:
+          CAP_REPLAY_REQUIRE_WEBGPU: "1"
+          CAP_REPLAY_INDEXED: "1"
+
+      - name: Require WebGL2 after a failed WebGPU presentation probe
+        if: matrix.name == 'chromium-webgpu'
+        run: $REPLAY
+        env:
+          CAP_REPLAY_SIMULATE_FAILED_PROBE: "1"
+
