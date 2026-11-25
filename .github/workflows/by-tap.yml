@@ -59,44 +59,21 @@ jobs:
           set +e
           cd "$W"
           RL="warn,cap_gpui=info,cap_meetings=info,cap_meeting_platform=info,by_line=info,by_origin=info,by_notes=info,by_stop=info"
-          M="python3 life.py meeting --out out --fix fx --models models --engine cloud --linger 10 --rust-log $RL"
-          for arm in base fix; do
-            pkg=hx-head; [ $arm = fix ] && pkg=hx-fix
-            echo "::group::$arm"
-            $M --pkg $pkg --mins 2 --no-play --name $arm-idle
-            $M --pkg $pkg --mins 4 --env CAP_GPUI_MEETING_TAP_DEAD=30 --name $arm-dead
-            $M --pkg $pkg --mins 4 --pause-audiod 60:8 --name $arm-pause
-            echo "::endgroup::"
+          M="python3 life.py meeting --out out --fix fx --models models --engine cloud --linger 5 --rust-log $RL"
+          # A quiet tone in another process, recorded by an independent tap witness, across a plain
+          # meeting (start + stop, no restart: base) and across a forced restart (fix, TAP_DEAD=30).
+          for k in 1 2; do
+            for arm in base fix; do
+              pkg=hx-head; extra=""; [ $arm = fix ] && pkg=hx-fix && extra="--env CAP_GPUI_MEETING_TAP_DEAD=30"
+              afplay tone.wav & TONE=$!
+              sleep 2
+              ./tap-record 150 out/witness-$arm-$k > out/witness-$arm-$k.log 2>&1 & WIT=$!
+              date -u +%s.%N > out/witness-$arm-$k.t0
+              $M --pkg $pkg --mins 2 --no-play $extra --name $arm-tone-$k
+              wait $WIT; kill $TONE
+              sleep 5
+            done
           done
-          echo "::group::silent call + music"
-          for arm in base fix; do
-            pkg=hx-head; [ $arm = fix ] && pkg=hx-fix
-            afplay silence.wav & SIL=$!
-            $M --pkg $pkg --mins 2 --no-play --name $arm-silentcall
-            $M --pkg $pkg --mins 2 --no-play --env CAP_GPUI_MEETING_TAP_DEAD=30 --name $arm-silentcall-dead
-            kill $SIL
-            $M --pkg $pkg --mins 2 --name $arm-music
-          done
-          echo "::endgroup::"
-          echo "::group::idle12"
-          $M --pkg hx-fix --mins 12 --no-play --name fix-idle12
-          echo "::endgroup::"
-          echo "::group::tone"
-          afplay tone.wav & TONE=$!
-          sleep 2
-          ./tap-record 150 out/witness > out/witness.log 2>&1 & WIT=$!
-          $M --pkg hx-fix --mins 2 --no-play --env CAP_GPUI_MEETING_TAP_DEAD=30 --name fix-tone
-          wait $WIT; kill $TONE
-          cat out/witness.log
-          echo "::endgroup::"
-          python3 - << 'EOF'
-          import json
-          for l in open("out/meeting.jsonl"):
-              r = json.loads(l); sc = r.get("sys_capture") or {}; tap = r.get("tap") or {}
-              print(r["name"], "sysSpeech", r.get("system_speech_ms"), "realAt", sc.get("realAtMs"), "written", sc.get("writtenMs"),
-                    "padded", sc.get("paddedMs"), "tapCb", tap.get("callbacks"), "tapRestarts", tap.get("restarts"),
-                    "watchdog", r.get("watchdog_restarts"), "words", r.get("final_words"))
-          EOF
           exit 0
       - uses: actions/upload-artifact@v4
         if: always()
@@ -104,69 +81,8 @@ jobs:
           name: tap-ab
           path: |
             ${{ env.W }}/out/meeting.jsonl
-            ${{ env.W }}/out/witness.*
+            ${{ env.W }}/out/witness*
             ${{ env.W }}/out/runs/*/app.log
             ${{ env.W }}/out/runs/*/summary.json
             ${{ env.W }}/out/runs/*/pause.txt
-          retention-days: 5
-  clean60:
-    runs-on: macos-15
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Packages
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          W="$RUNNER_TEMP/by"; mkdir -p "$W/dl"; echo "W=$W" >> "$GITHUB_ENV"
-          gh run download 45320018800 -R "$GITHUB_REPOSITORY" -n by-mac-arm-hx-head -D "$W/dl/head"
-          gh run download 45492545017 -R "$GITHUB_REPOSITORY" -n by-mac-arm-hx-fix -D "$W/dl/fix"
-          gh run download 45424203386 -R "$GITHUB_REPOSITORY" -n tap-record -D "$W/dl/tr"
-          mkdir -p "$W/hx-head" "$W/hx-fix"
-          tar xzf "$W/dl/head/by-mac-arm-hx-head.tgz" -C "$W/hx-head"
-          tar xzf "$W/dl/fix/by-mac-arm-hx-fix.tgz" -C "$W/hx-fix"
-          cp "$W/dl/tr/tap-record" "$W/tap-record"; chmod +x "$W/tap-record"
-          cat "$W/hx-head/commit.txt" "$W/hx-fix/commit.txt"
-          cp .by/life.py scripts/ci/meetings/stub_server.py "$W/"
-          mkdir -p "$W/fx"; cp apps/desktop-gpui/tests/fixtures/meetings/* "$W/fx/"
-      - name: Tools and grants
-        run: |
-          set -euo pipefail
-          command -v ffmpeg > /dev/null || brew install ffmpeg > "$RUNNER_TEMP/brew.log" 2>&1
-          python3 -m pip install --quiet --break-system-packages psutil || python3 -m pip install --quiet psutil
-          system_profiler SPAudioDataType | grep -E "^        [A-Za-z]|Default (Output|Input)"
-          U="$HOME/Library/Application Support/com.apple.TCC/TCC.db"; S="/Library/Application Support/com.apple.TCC/TCC.db"
-          PY=$(python3 -c 'import os,sys;print(os.path.realpath(sys.executable))')
-          for client in /usr/local/opt/runner/provisioner/provisioner /usr/local/opt/runner/runprovisioner.sh \
-            /opt/hca/hosted-compute-agent /opt/hca/start_hca.sh /bin/bash /bin/zsh /bin/sh "$PY" \
-            "$W/hx-head/bin/cap-gpui" "$W/hx-fix/bin/cap-gpui" "$W/tap-record"; do
-            for service in kTCCServiceAudioCapture kTCCServiceMicrophone; do
-              row="'$service','$client',1,2,4,1,NULL,NULL,0,'UNUSED',NULL,0,1687786159,NULL,NULL,'UNUSED',1687786159"
-              sqlite3 "$U" "insert or replace into access values ($row)" 2> /dev/null || true
-              sudo sqlite3 "$S" "insert or replace into access values ($row)" 2> /dev/null || true
-            done
-          done
-          sudo killall tccd 2> /dev/null; killall tccd 2> /dev/null; sleep 2
-          bash scripts/ci/meetings/models.sh "$W/models" > /dev/null
-          ffmpeg -v error -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=300" -af volume=-24dB -ac 2 "$W/tone.wav"
-          ffmpeg -v error -f lavfi -i "anullsrc=r=48000:cl=stereo" -t 300 "$W/silence.wav"
-      - name: Clean 60 min
-        run: |
-          set +e
-          cd "$W"
-          RL="warn,cap_gpui=info,cap_meetings=info,cap_meeting_platform=info,by_line=info,by_origin=info,by_notes=info,by_stop=info"
-          python3 life.py meeting --out out --fix fx --models models --engine default --linger 30 --rust-log $RL --pkg hx-fix --mins 60 --name fix-clean60
-          python3 -c "import json;[print(json.dumps({k:r.get(k) for k in ('name','summary_engine','final_words','watchdog_restarts','tap','sys_capture','system_speech_ms','drops','panics','errors')})) for r in map(json.loads, open('out/meeting.jsonl'))]"
-          exit 0
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: clean60
-          path: |
-            ${{ env.W }}/out/meeting.jsonl
-            ${{ env.W }}/out/runs/*/app.log
-            ${{ env.W }}/out/runs/*/summary.json
           retention-days: 5

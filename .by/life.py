@@ -826,11 +826,14 @@ def cmd_ui(a):
     t, n = corpus(out.resolve() / "corpus")
     r = profile(out / "runs" / "ui", True)
     for run in range(a.runs):
-        rr = out / "runs" / f"ui-{run}"; rr.mkdir(parents=True, exist_ok=True)
+        rr = out / "runs" / f"{a.label}-{run}"; rr.mkdir(parents=True, exist_ok=True)
         extra = {"CAP_GPUI_DOCS_OPEN": "1", "CAP_GPUI_DOCS_SEED": str(a.seed), "CAP_GPUI_DOCS_CORPUS": f"{t}|{n}",
                  "CAP_GPUI_DOCS_STATE": "select:Three hour planning offsite,wait:1500",
-                 "CAP_GPUI_DOCS_BENCH": "list,page_scroll,draw,switch_frames,switch_long,search,scroll,list",
+                 "CAP_GPUI_DOCS_BENCH": a.bench or "list,page_scroll,draw,switch_frames,switch_long,search,scroll,list",
                  "CAP_GPUI_DOCS_QUIT": "1"}
+        for kv in a.env or []:
+            k, v = kv.split("=", 1)
+            extra[k] = v
         (r / "app.out").unlink(missing_ok=True)
         p, t0 = spawn(a.pkg, r, extra)
         smp = Sampler(p.pid, 1.0); smp.start()
@@ -848,11 +851,11 @@ def cmd_ui(a):
                                    "p95_ms": float(m.group(4)) / 1000, "max_ms": float(m.group(5)) / 1000}
         listing = re.findall(r"documents-bench: listing Some\((\d+)\) ms", log)
         seeded = re.search(r"documents seeded.*?ms=(\d+)", log)
-        row = {"cmd": "ui", "run": run, "seeded_ms": int(seeded.group(1)) if seeded else None,
+        row = {"cmd": "ui", "label": a.label, "env": a.env, "run": run, "seeded_ms": int(seeded.group(1)) if seeded else None,
                "listing_ms": [int(x) for x in listing], "benches": benches,
                "rss_mb_max": max(x["rss"] for x in smp.rows) / 1048576 if smp.rows else None,
                "elapsed_s": round(time.time() - t0), "panics": len(re.findall(r"panicked", log))}
-        append(out, "ui", row)
+        append(out, a.label, row)
 
 
 def main():
@@ -890,6 +893,8 @@ def main():
     u = sub.choices["ui"]
     u.add_argument("--pkg", required=True); u.add_argument("--runs", type=int, default=3)
     u.add_argument("--seed", type=int, default=500)
+    u.add_argument("--env", action="append"); u.add_argument("--bench")
+    u.add_argument("--label", default="ui")
     ps = sub.choices["presplit"]
     ps.add_argument("--pkg", required=True); ps.add_argument("--timeout", type=int, default=900)
     a = ap.parse_args()
